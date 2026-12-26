@@ -72,6 +72,12 @@ type WhatsApp struct {
 	//nolint:containedctx // Tied to bridge lifecycle, matching bridge/mattermost and bridge/signal.
 	ctx    context.Context
 	cancel context.CancelFunc
+
+	attachmentsOnce            sync.Once
+	attachments                *bridge.AttachmentStore[whatsappclient.Attachment]
+	downloadAttachmentFn       func(context.Context, whatsappclient.Attachment) ([]byte, error)
+	isAttachmentDownloadableFn func(whatsappclient.Attachment) bool
+	getCachedMessageFn         func(convID, waMsgID string) *whatsappclient.ChatMessage
 }
 
 var (
@@ -456,6 +462,7 @@ func (w *WhatsApp) handleAuthExpired(err error) {
 
 	w.authExpired.Store(true)
 	w.connected.Store(false)
+	w.attachmentStore().Purge()
 
 	if w.initialLoginDone.Load() {
 		w.notifyAuthExpired(err)
@@ -515,6 +522,8 @@ func (w *WhatsApp) Logout(ctx context.Context) error {
 		}
 
 		w.wg.Wait()
+
+		w.attachmentStore().Purge()
 
 		if w.wc != nil {
 			err = w.wc.Logout(ctx)
@@ -1476,6 +1485,12 @@ func (w *WhatsApp) ModifyPost(ctx context.Context, msgID, text string) error {
 			return err
 		}
 
+		delID := encodeWhatsAppID(meta.convID, meta.waMsgID)
+		if delID == "" {
+			delID = meta.waMsgID
+		}
+
+		w.attachmentStore().RevokeMessage(delID)
 		w.updateLocalHistory(meta, "(message deleted)", eventPostDeleted)
 
 		return nil
@@ -1604,6 +1619,8 @@ func (w *WhatsApp) syncLocalModifiedCaches(id, rawText, eventType string) {
 		if w.msgLastSentCache != nil {
 			w.msgLastSentCache.Remove(id)
 		}
+
+		w.attachmentStore().RevokeMessage(id)
 
 		return
 	}
