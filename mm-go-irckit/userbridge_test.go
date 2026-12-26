@@ -1497,7 +1497,7 @@ func TestIdentHostSanitizationWirePathsAndAbortRestore(t *testing.T) {
 		Sender:    bobInfo,
 		Files:     []*bridge.File{{Name: "report.txt", URL: "https://example.com/report.txt"}},
 	}))
-	assert.Contains(t, rc.take(), ":bob!11111111-2222-3333-4444-555555555555@teams.microsoft.com PRIVMSG "+ch.String()+" :\x1ddownload file - https://example.com/report.txt (report.txt)\x1d\r\n")
+	assert.Contains(t, rc.take(), ":bob!11111111-2222-3333-4444-555555555555@teams.microsoft.com PRIVMSG "+ch.String()+" :[file: report.txt]\u00a0(https://example.com/report.txt)\r\n")
 
 	u.capsMu.Lock()
 	u.Caps = map[string]bool{"message-tags": true}
@@ -7674,7 +7674,8 @@ func TestLogExcludeReloadRenamesIRCv3AndHandlers(t *testing.T) {
 	})
 	assert.Contains(t, logBuf.String(), "JOIN #old-flux")
 	assert.NotContains(t, logBuf.String(), "prefixContext")
-	assert.NotContains(t, logBuf.String(), "download file")
+	assert.NotContains(t, logBuf.String(), "[file:")
+	assert.NotContains(t, logBuf.String(), "https://example.org/a.txt")
 
 	_ = rc.take()
 
@@ -8079,4 +8080,285 @@ func TestCmdWhoAndWhoisSanitizeLeadingColonMiddleParams(t *testing.T) {
 	assert.Equal(t, irc.RPL_WHOREPLY, parsedWho.Command)
 	assert.Equal(t, []string{"me", "#ops", "_badident", "0::1", "*", "me", "H"}, parsedWho.Params)
 	assert.Equal(t, "0 Me", parsedWho.Trailing)
+}
+
+func TestFormatFileDownloadFormatting(t *testing.T) {
+	t.Run("label text and message variants", func(t *testing.T) {
+		defaultFC := &config.FormatterConfig{MarkdownLinkText: "\x1f"}
+		unicodeFC := &config.FormatterConfig{MarkdownLinkText: "\x1f", Unicode: true}
+		coloredFC := &config.FormatterConfig{MarkdownLinkText: "\x0312", MarkdownLinkURL: "\x0314"}
+		coloredUnicodeFC := &config.FormatterConfig{MarkdownLinkText: "\x0312", MarkdownLinkURL: "\x0314", Unicode: true}
+		plainFC := &config.FormatterConfig{}
+
+		assert.Empty(t, formatFileDownloadLabel(nil, false))
+		assert.Empty(t, formatFileDownloadLabel(nil, true))
+		assert.Empty(t, formatFileDownloadText(nil))
+		assert.Empty(t, formatFileDownloadMessage(nil, defaultFC))
+
+		fileWithSize := &bridge.File{Name: "report.txt", URL: "https://example.com/report.txt", Size: 12 * 1024}
+		assert.Equal(t, "[file: report.txt, 12KBytes]", formatFileDownloadLabel(fileWithSize, false))
+		assert.Equal(t, "[📥file: report.txt, 12KBytes]", formatFileDownloadLabel(fileWithSize, true))
+		assert.Equal(t, "[file: report.txt, 12KBytes] (https://example.com/report.txt)", formatFileDownloadText(fileWithSize))
+		assert.Equal(t, "\x1f[file: report.txt, 12KBytes]\x1f\u00a0(https://example.com/report.txt)", formatFileDownloadMessage(fileWithSize, defaultFC))
+		assert.Equal(t, "\x1f[📥file: report.txt, 12KBytes]\x1f\u00a0(https://example.com/report.txt)", formatFileDownloadMessage(fileWithSize, unicodeFC))
+		assert.Equal(t, "\x0312[file: report.txt, 12KBytes]\x03\u00a0\x0312(\x03\x0314https://example.com/report.txt\x03\x0312)\x03", formatFileDownloadMessage(fileWithSize, coloredFC))
+		assert.Equal(t, "\x0312[📥file: report.txt, 12KBytes]\x03\u00a0\x0312(\x03\x0314https://example.com/report.txt\x03\x0312)\x03", formatFileDownloadMessage(fileWithSize, coloredUnicodeFC))
+		assert.Equal(t, "[file: report.txt, 12KBytes]\u00a0(https://example.com/report.txt)", formatFileDownloadMessage(fileWithSize, plainFC))
+		assert.Equal(t, "[file: report.txt, 12KBytes]\u00a0(https://example.com/report.txt)", formatFileDownloadMessage(fileWithSize, nil))
+
+		smallFile := &bridge.File{Name: "tiny.bin", URL: "https://example.com/tiny.bin", Size: 512}
+		assert.Equal(t, "[file: tiny.bin, 1KBytes]", formatFileDownloadLabel(smallFile, false))
+		assert.Equal(t, "[📥file: tiny.bin, 1KBytes]", formatFileDownloadLabel(smallFile, true))
+
+		unknownSizeFile := &bridge.File{Name: "notes.md", URL: "https://example.com/notes.md"}
+		assert.Equal(t, "[file: notes.md]", formatFileDownloadLabel(unknownSizeFile, false))
+		assert.Equal(t, "[📥file: notes.md]", formatFileDownloadLabel(unknownSizeFile, true))
+		assert.Equal(t, "[file: notes.md] (https://example.com/notes.md)", formatFileDownloadText(unknownSizeFile))
+		assert.Equal(t, "\x1f[file: notes.md]\x1f\u00a0(https://example.com/notes.md)", formatFileDownloadMessage(unknownSizeFile, defaultFC))
+		assert.Equal(t, "\x1f[📥file: notes.md]\x1f\u00a0(https://example.com/notes.md)", formatFileDownloadMessage(unknownSizeFile, unicodeFC))
+
+		unnamedSizedFile := &bridge.File{URL: "https://example.com/blob", Size: 4096}
+		assert.Equal(t, "[file: 4KBytes]", formatFileDownloadLabel(unnamedSizedFile, false))
+		assert.Equal(t, "[📥file: 4KBytes]", formatFileDownloadLabel(unnamedSizedFile, true))
+		assert.Equal(t, "\x1f[file: 4KBytes]\x1f\u00a0(https://example.com/blob)", formatFileDownloadMessage(unnamedSizedFile, defaultFC))
+		assert.Equal(t, "\x1f[📥file: 4KBytes]\x1f\u00a0(https://example.com/blob)", formatFileDownloadMessage(unnamedSizedFile, unicodeFC))
+
+		unnamedUnsizedFile := &bridge.File{URL: "https://example.com/blob"}
+		assert.Equal(t, "[file]", formatFileDownloadLabel(unnamedUnsizedFile, false))
+		assert.Equal(t, "[📥file]", formatFileDownloadLabel(unnamedUnsizedFile, true))
+		assert.Equal(t, "\x1f[file]\x1f\u00a0(https://example.com/blob)", formatFileDownloadMessage(unnamedUnsizedFile, defaultFC))
+		assert.Equal(t, "\x1f[📥file]\x1f\u00a0(https://example.com/blob)", formatFileDownloadMessage(unnamedUnsizedFile, unicodeFC))
+
+		noURLFile := &bridge.File{Name: "offline.pdf", Size: 2048}
+		assert.Equal(t, "[file: offline.pdf, 2KBytes]", formatFileDownloadText(noURLFile))
+		assert.Equal(t, "\x1f[file: offline.pdf, 2KBytes]\x1f", formatFileDownloadMessage(noURLFile, defaultFC))
+		assert.Equal(t, "\x1f[📥file: offline.pdf, 2KBytes]\x1f", formatFileDownloadMessage(noURLFile, unicodeFC))
+
+		encryptedFile := &bridge.File{Name: "secret.pdf \x1d(🔒encrypted)\x1d", URL: "https://matrix.example/m", Size: 2048}
+		assert.Equal(t, "\x1f[file: secret.pdf \x1d(🔒encrypted)\x1d, 2KBytes]\x1f\u00a0(https://matrix.example/m)", formatFileDownloadMessage(encryptedFile, defaultFC))
+		assert.Equal(t, "\x0312[📥file: secret.pdf \x1d(🔒encrypted)\x1d, 2KBytes]\x03\u00a0\x0312(\x03\x0314https://matrix.example/m\x03\x0312)\x03", formatFileDownloadMessage(encryptedFile, coloredUnicodeFC))
+	})
+
+	t.Run("live FileEvent, replay, and scrollback honor MarkdownLinkText, MarkdownLinkURL, and Unicode", func(t *testing.T) {
+		tomlCfg := `[mattermost]
+MarkdownLinkText = '\x0312'
+MarkdownLinkURL = '\x0314'
+Unicode = true
+`
+		base := &replayTestBridge{protocol: serviceMattermost}
+		br := &formatterTestBridge{replayTestBridge: base}
+
+		u, rc := newRecordingTestUserBridge(t, tomlCfg, base)
+		u.setBridgeLocked(br)
+		br.cfg = u.cfg
+
+		if srv, ok := u.Srv.(*server); ok {
+			srv.u = u
+		}
+
+		ch := u.Srv.Channel("ch-files")
+
+		err := ch.Join(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rc.take()
+
+		alice := &bridge.UserInfo{Nick: "alice", User: "u-alice", Ident: "alice", Host: "mm.example"}
+		file := &bridge.File{Name: "report.txt", URL: "https://example.com/report.txt", Size: 12 * 1024}
+		want := "\x0312[📥file: report.txt, 12KBytes]\x03\u00a0\x0312(\x03\x0314https://example.com/report.txt\x03\x0312)\x03"
+
+		// 1. Live FileEvent
+		assert.True(t, u.handleFileEvent(br, 0, &bridge.FileEvent{
+			ChannelID:   "ch-files",
+			ChannelType: "O",
+			Sender:      alice,
+			MessageID:   "m-live",
+			Files:       []*bridge.File{file},
+		}))
+		assert.Contains(t, rc.take(), "PRIVMSG "+ch.String()+" :"+want+"\r\n")
+
+		// 2. Replay
+		base.getReplayEvents = func(_ context.Context, _ string, _ int64) []*bridge.Event {
+			return []*bridge.Event{{
+				Data: &bridge.ChannelMessageEvent{
+					ChannelID:   "ch-files",
+					ChannelType: "O",
+					Sender:      alice,
+					MessageID:   "m-replay",
+					CreateAt:    1700000000000,
+					Files:       []*bridge.File{file},
+				},
+			}}
+		}
+
+		_, ok := u.replayHistoryEvents(t.Context(), br, &bridge.ChannelInfo{ID: "ch-files", Name: ch.String()}, 1, "test", false, false, 0)
+		assert.True(t, ok)
+		assert.Contains(t, rc.take(), want+"\r\n")
+
+		// 3. Scrollback (also verifies nil file entries are skipped safely)
+		scrollEv := &bridge.Event{
+			Data: &bridge.ChannelMessageEvent{
+				ChannelID:   "ch-files",
+				ChannelType: "O",
+				Sender:      alice,
+				MessageID:   "m-scroll",
+				CreateAt:    1700000000000,
+				Files:       []*bridge.File{nil, file},
+			},
+		}
+		dispatchHistoricalEvent(u, br, u, scrollEv, "", nil, false)
+		assert.Contains(t, rc.take(), want+"\r\n")
+	})
+
+	t.Run("sparse nil file entries preserve PrefixContext and SuffixContext in replay and scrollback", func(t *testing.T) {
+		alice := &bridge.UserInfo{Nick: "alice", User: "u-alice", Ident: "alice", Host: "mm.example"}
+		file := &bridge.File{Name: "report.txt", URL: "https://example.com/report.txt", Size: 1024}
+
+		// PrefixContext with leading nil entry in file-only event.
+		baseP := &replayTestBridge{protocol: serviceMattermost}
+		brP := &formatterTestBridge{replayTestBridge: baseP}
+
+		uP, rcP := newRecordingTestUserBridge(t, "[mattermost]\nPrefixContext = true\n", baseP)
+		uP.setBridgeLocked(brP)
+		brP.cfg = uP.cfg
+
+		if srv, ok := uP.Srv.(*server); ok {
+			srv.u = uP
+		}
+
+		chP := uP.Srv.Channel("ch-prefix")
+
+		err := chP.Join(uP)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rcP.take()
+
+		prefixEv := &bridge.Event{
+			Data: &bridge.ChannelMessageEvent{
+				ChannelID:   "ch-prefix",
+				ChannelType: "O",
+				Sender:      alice,
+				MessageID:   "m-sparse-prefix",
+				CreateAt:    1700000000000,
+				Files:       []*bridge.File{nil, file},
+			},
+		}
+		baseP.getReplayEvents = func(_ context.Context, _ string, _ int64) []*bridge.Event {
+			return []*bridge.Event{prefixEv}
+		}
+
+		_, ok := uP.replayHistoryEvents(t.Context(), brP, &bridge.ChannelInfo{ID: "ch-prefix", Name: chP.String()}, 1, "test", false, false, 0)
+		assert.True(t, ok)
+		assert.Contains(t, rcP.take(), "[@@m-sparse-prefix]")
+
+		dispatchHistoricalEvent(uP, brP, uP, prefixEv, "", nil, false)
+		assert.Contains(t, rcP.take(), "[@@m-sparse-prefix]")
+
+		// SuffixContext with trailing nil entry in file-only event and all-nil files on text event.
+		baseS := &replayTestBridge{protocol: serviceMattermost}
+		brS := &formatterTestBridge{replayTestBridge: baseS}
+
+		uS, rcS := newRecordingTestUserBridge(t, "[mattermost]\nSuffixContext = true\n", baseS)
+		uS.setBridgeLocked(brS)
+		brS.cfg = uS.cfg
+
+		if srv, ok := uS.Srv.(*server); ok {
+			srv.u = uS
+		}
+
+		chS := uS.Srv.Channel("ch-suffix")
+
+		err = chS.Join(uS)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rcS.take()
+
+		suffixFileEv := &bridge.Event{
+			Data: &bridge.ChannelMessageEvent{
+				ChannelID:   "ch-suffix",
+				ChannelType: "O",
+				Sender:      alice,
+				MessageID:   "m-sparse-suffix",
+				CreateAt:    1700000000000,
+				Files:       []*bridge.File{file, nil},
+			},
+		}
+		suffixTextEv := &bridge.Event{
+			Data: &bridge.ChannelMessageEvent{
+				ChannelID:   "ch-suffix",
+				ChannelType: "O",
+				Sender:      alice,
+				Text:        "caption only",
+				MessageID:   "m-text-nilfile",
+				CreateAt:    1700000001000,
+				Files:       []*bridge.File{nil},
+			},
+		}
+		baseS.getReplayEvents = func(_ context.Context, _ string, _ int64) []*bridge.Event {
+			return []*bridge.Event{suffixFileEv, suffixTextEv}
+		}
+
+		_, ok = uS.replayHistoryEvents(t.Context(), brS, &bridge.ChannelInfo{ID: "ch-suffix", Name: chS.String()}, 1, "test", false, false, 0)
+		assert.True(t, ok)
+
+		replayOut := rcS.take()
+		assert.Contains(t, replayOut, "[@@m-sparse-suffix]")
+		assert.Contains(t, replayOut, "[@@m-text-nilfile]")
+
+		dispatchHistoricalEvent(uS, brS, uS, suffixFileEv, "", nil, false)
+		assert.Contains(t, rcS.take(), "[@@m-sparse-suffix]")
+
+		dispatchHistoricalEvent(uS, brS, uS, suffixTextEv, "", nil, false)
+		assert.Contains(t, rcS.take(), "[@@m-text-nilfile]")
+	})
+}
+
+func TestStopSyncWorkersWaitsForWaitForLoginReadyFor(t *testing.T) {
+	br := &replayTestBridge{protocol: serviceMastodon}
+	u, _ := newTestUserBridge(t, "", br)
+
+	u.clearLoginReady()
+
+	u.eventLoopMutex.Lock()
+	u.setBridgeLocked(nil)
+	u.beginBridgeSessionLocked()
+	bridgeGen := u.bridgeSessionGen
+	u.eventLoopMutex.Unlock()
+
+	waitDone := make(chan bool, 1)
+
+	go func() {
+		_, ok := u.waitForLoginReadyFor(bridgeGen)
+		waitDone <- ok
+	}()
+
+	// Wait until waitForLoginReadyFor has entered the wait loop and registered on u.sessionWg.
+	assert.Eventually(t, func() bool {
+		u.eventLoopMutex.Lock()
+		waiting := u.loginReadyCh != nil
+		u.eventLoopMutex.Unlock()
+
+		return waiting
+	}, time.Second, time.Millisecond)
+
+	// stopSyncWorkers must wait for waitForLoginReadyFor to exit before returning,
+	// so concurrent logger replacement afterwards is race-free.
+	u.stopSyncWorkers()
+
+	l := logrus.New()
+	l.SetOutput(io.Discard)
+	SetLogger(logrus.NewEntry(l))
+
+	select {
+	case ok := <-waitDone:
+		assert.False(t, ok)
+	case <-time.After(time.Second):
+		t.Fatal("waitForLoginReadyFor did not exit after stopSyncWorkers")
+	}
 }

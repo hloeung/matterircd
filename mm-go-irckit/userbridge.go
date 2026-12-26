@@ -2007,18 +2007,83 @@ func (u *User) handleChannelMessageEvent(br bridge.Bridger, sessionGen uint64, e
 	return true
 }
 
-func formatFileDownloadText(f *bridge.File) string {
-	if f.Size <= 0 {
-		return "download file - " + f.URL + " (" + f.Name + ")"
+func nonNilFileBounds(files []*bridge.File) (int, int) {
+	firstIdx, lastIdx := -1, -1
+
+	for i, f := range files {
+		if f == nil {
+			continue
+		}
+
+		if firstIdx == -1 {
+			firstIdx = i
+		}
+
+		lastIdx = i
 	}
 
-	sizeKB := max(1, f.Size/1024)
-
-	return "download file - " + f.URL + " (" + f.Name + ", " + strconv.FormatInt(sizeKB, 10) + "KBytes)"
+	return firstIdx, lastIdx
 }
 
-func formatFileDownloadMessage(f *bridge.File) string {
-	return "\x1d" + formatFileDownloadText(f) + "\x1d"
+func formatFileDownloadLabel(f *bridge.File, useUnicode bool) string {
+	if f == nil {
+		return ""
+	}
+
+	prefix := "[file: "
+	emptyLabel := "[file]"
+
+	if useUnicode {
+		prefix = "[📥file: "
+		emptyLabel = "[📥file]"
+	}
+
+	switch {
+	case f.Name != "" && f.Size > 0:
+		sizeKB := max(1, f.Size/1024)
+
+		return prefix + f.Name + ", " + strconv.FormatInt(sizeKB, 10) + "KBytes]"
+	case f.Name != "":
+		return prefix + f.Name + "]"
+	case f.Size > 0:
+		sizeKB := max(1, f.Size/1024)
+
+		return prefix + strconv.FormatInt(sizeKB, 10) + "KBytes]"
+	default:
+		return emptyLabel
+	}
+}
+
+func formatFileDownloadText(f *bridge.File) string {
+	if f == nil {
+		return ""
+	}
+
+	label := formatFileDownloadLabel(f, false)
+	if f.URL == "" {
+		return label
+	}
+
+	return label + " (" + f.URL + ")"
+}
+
+func formatFileDownloadMessage(f *bridge.File, fc *config.FormatterConfig) string {
+	if f == nil {
+		return ""
+	}
+
+	var (
+		linkText, linkURL string
+		useUnicode        bool
+	)
+
+	if fc != nil {
+		linkText = fc.MarkdownLinkText
+		linkURL = fc.MarkdownLinkURL
+		useUnicode = fc.Unicode
+	}
+
+	return utils.FormatLink(formatFileDownloadLabel(f, useUnicode), f.URL, linkText, linkURL)
 }
 
 //nolint:funlen,gocognit,gocyclo
@@ -2102,6 +2167,8 @@ func (u *User) handleFileEvent(br bridge.Bridger, sessionGen uint64, event *brid
 	fileLogExcluded := debugEnabled && (u.isLogExcludedSenderFor(br, brCfg, event.Sender, "", ghost) ||
 		u.isLogExcludedResolvedChannel(br, brCfg, event.ChannelType, event.ChannelID, ch, isSystemSender(event.Sender)))
 
+	fc := br.FormatterConfig()
+
 	for _, f := range files {
 		if f == nil {
 			continue
@@ -2115,7 +2182,7 @@ func (u *User) handleFileEvent(br bridge.Bridger, sessionGen uint64, event *brid
 			continue
 		}
 
-		fileMsg := formatFileDownloadMessage(f)
+		fileMsg := formatFileDownloadMessage(f, fc)
 
 		if brCfg.PrefixContext || brCfg.SuffixContext {
 			threadMsgID := u.prefixContextFor(br, event.ChannelID, event.MessageID, event.ParentID, "posted_file", fileLogExcluded)
@@ -2997,42 +3064,54 @@ func (u *User) waitForLoginReady() (bridge.Bridger, bool) {
 	return u.waitForLoginReadyFor(0)
 }
 
+func (u *User) pollLoginReadyFor(bridgeGen uint64, trackedWg **sync.WaitGroup) (bridge.Bridger, <-chan struct{}, bool) {
+	u.eventLoopMutex.Lock()
+	defer u.eventLoopMutex.Unlock()
+
+	if bridgeGen != 0 && u.bridgeSessionGen != bridgeGen {
+		return nil, nil, false
+	}
+
+	if u.br != nil && u.loginReady.Load() {
+		return u.br, nil, true
+	}
+
+	if u.sessionStopping || (u.sessionCtx != nil && u.sessionCtx.Err() != nil) {
+		return nil, nil, false
+	}
+
+	if *trackedWg == nil && u.sessionWg != nil {
+		u.sessionWg.Add(1)
+		*trackedWg = u.sessionWg
+	}
+
+	if u.loginReadyCh == nil {
+		u.loginReadyCh = make(chan struct{})
+	}
+
+	return nil, u.loginReadyCh, true
+}
+
 func (u *User) waitForLoginReadyFor(bridgeGen uint64) (bridge.Bridger, bool) {
 	ctx := u.sessionContext()
+
+	var trackedWg *sync.WaitGroup
+
+	defer func() {
+		if trackedWg != nil {
+			trackedWg.Done()
+		}
+	}()
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, false
 		}
 
-		u.eventLoopMutex.Lock()
-		br := u.br
-
-		if bridgeGen != 0 && u.bridgeSessionGen != bridgeGen {
-			u.eventLoopMutex.Unlock()
-
-			return nil, false
+		br, readyCh, ok := u.pollLoginReadyFor(bridgeGen, &trackedWg)
+		if !ok || br != nil {
+			return br, ok
 		}
-
-		ready := u.loginReady.Load()
-		if br != nil && ready {
-			u.eventLoopMutex.Unlock()
-
-			return br, true
-		}
-
-		if u.sessionStopping {
-			u.eventLoopMutex.Unlock()
-
-			return nil, false
-		}
-
-		if u.loginReadyCh == nil {
-			u.loginReadyCh = make(chan struct{})
-		}
-
-		readyCh := u.loginReadyCh
-		u.eventLoopMutex.Unlock()
 
 		logger.Debug("bridge not ready yet, waiting for login")
 
@@ -4495,6 +4574,7 @@ func (u *User) replayHistoryEvents(ctx context.Context, br bridge.Bridger, brcha
 
 		suffixOnly := !brCfg.PrefixContext && brCfg.SuffixContext
 		showMulti := brCfg.ShowContextMulti
+		firstFileIdx, lastFileIdx := nonNilFileBounds(files)
 
 		for i, line := range lines {
 			if nick == systemUser && line != "" {
@@ -4514,7 +4594,7 @@ func (u *User) replayHistoryEvents(ctx context.Context, br bridge.Bridger, brcha
 			case hasContext && nick != systemUser:
 				var threadMsgID string
 
-				showContext := showMulti || (!suffixOnly && i == 0) || (suffixOnly && len(files) == 0 && i == len(lines)-1)
+				showContext := showMulti || (!suffixOnly && i == 0) || (suffixOnly && lastFileIdx == -1 && i == len(lines)-1)
 				if showContext {
 					threadMsgID = replayContext
 				}
@@ -4554,12 +4634,12 @@ func (u *User) replayHistoryEvents(ctx context.Context, br bridge.Bridger, brcha
 				continue
 			}
 
-			fileMsg := formatFileDownloadMessage(f)
+			fileMsg := formatFileDownloadMessage(f, fc)
 
 			if hasContext {
 				var threadMsgID string
 
-				showContext := showMulti || (!suffixOnly && len(lines) == 0 && i == 0) || (suffixOnly && i == len(files)-1)
+				showContext := showMulti || (!suffixOnly && len(lines) == 0 && i == firstFileIdx) || (suffixOnly && i == lastFileIdx)
 				if showContext {
 					if !fileContextReady {
 						fileContext = u.prefixContextFor(br, brchannel.ID, msgID, parentID, "replay_file", replayLogExcluded)
@@ -4580,7 +4660,7 @@ func (u *User) replayHistoryEvents(ctx context.Context, br bridge.Bridger, brcha
 			}
 		}
 
-		if len(lines) == 0 && len(files) == 0 {
+		if len(lines) == 0 && lastFileIdx == -1 {
 			continue
 		}
 
