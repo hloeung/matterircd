@@ -649,7 +649,9 @@ func (s *Signal) composePostText(post *signalclient.ChatMessage) string {
 		return text
 	}
 
-	attText := formatAttachmentMetadata(post.Attachments)
+	useUnicode := s.cfg != nil && s.cfg.Signal().Formatter.Unicode
+
+	attText := formatAttachmentMetadata(post.Attachments, useUnicode)
 	if text == "" {
 		return attText
 	}
@@ -799,7 +801,12 @@ func (s *Signal) recordHistory(convID, eventType string, entry historyEntry) {
 	s.history.add(convID, entry)
 }
 
-func formatAttachmentMetadata(atts []signalclient.Attachment) string {
+func formatAttachmentMetadata(atts []signalclient.Attachment, useUnicode bool) string {
+	prefix := "[attachment: "
+	if useUnicode {
+		prefix = "[📎attachment: "
+	}
+
 	parts := make([]string, 0, len(atts))
 
 	for _, a := range atts {
@@ -814,7 +821,7 @@ func formatAttachmentMetadata(atts []signalclient.Attachment) string {
 		}
 
 		sizeKB := max(a.Size/1024, 1)
-		parts = append(parts, fmt.Sprintf("[attachment: %s (%s, %d KB)]", name, ct, sizeKB))
+		parts = append(parts, fmt.Sprintf("%s%s (%s, %d KB)]", prefix, name, ct, sizeKB))
 	}
 
 	return strings.Join(parts, " ")

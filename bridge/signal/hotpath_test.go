@@ -1656,3 +1656,43 @@ func TestSignalAuditB1AndParityFixes(t *testing.T) {
 	assert.Zero(t, s.msgMetaCache.Len())
 	assert.Zero(t, s.msgLastSentCache.Len())
 }
+
+func TestSignalFormatAttachmentMetadataUnicode(t *testing.T) {
+	atts := []signalclient.Attachment{
+		{Filename: "photo.jpg", ContentType: "image/jpeg", Size: 120 * 1024},
+		{Size: 512},
+	}
+
+	assert.Equal(t,
+		"[attachment: photo.jpg (image/jpeg, 120 KB)] [attachment: attachment (application/octet-stream, 1 KB)]",
+		formatAttachmentMetadata(atts, false),
+	)
+	assert.Equal(t,
+		"[📎attachment: photo.jpg (image/jpeg, 120 KB)] [📎attachment: attachment (application/octet-stream, 1 KB)]",
+		formatAttachmentMetadata(atts, true),
+	)
+
+	cfgPath := filepath.Join(t.TempDir(), "matterircd.toml")
+
+	err := os.WriteFile(cfgPath, []byte("[signal]\nUnicode = true\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(cfgPath, pflag.NewFlagSet("test-signal-att", pflag.ContinueOnError))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := &Signal{cfg: cfg}
+	post := &signalclient.ChatMessage{
+		Text:        "see attached",
+		Attachments: []signalclient.Attachment{{Filename: "report.pdf", ContentType: "application/pdf", Size: 4096}},
+	}
+	assert.Equal(t, "see attached [📎attachment: report.pdf (application/pdf, 4 KB)]", s.composePostText(post))
+
+	postOnly := &signalclient.ChatMessage{
+		Attachments: []signalclient.Attachment{{Filename: "report.pdf", ContentType: "application/pdf", Size: 4096}},
+	}
+	assert.Equal(t, "[📎attachment: report.pdf (application/pdf, 4 KB)]", s.composePostText(postOnly))
+}
