@@ -2397,3 +2397,63 @@ LogExcludeChannels = ["#town-square"]
 	assert.NotNil(t, ev)
 	assert.Zero(t, userHits.Load())
 }
+
+func TestMattermostHandleFileEventAndEmptyMessageDebugLogs(t *testing.T) {
+	m, logBuf, entry := newMattermostExclusionFixture(t, "")
+
+	prevLogger := logger
+	logger = entry
+
+	t.Cleanup(func() {
+		logger = prevLogger
+	})
+
+	const (
+		channelID = "ch000000000000000000000002"
+		userID    = "11111111111111111111111111"
+	)
+
+	// File-only post with 1 file logs singular "1 file" and suppresses empty `user ... sent ""`.
+	singleFilePost := &model.Post{
+		Id:        "p-file-1",
+		ChannelId: channelID,
+		UserId:    userID,
+		FileIds:   []string{"f1"},
+		Metadata:  &model.PostMetadata{Files: []*model.FileInfo{{Id: "f1", Name: "report.txt", Size: 12}}},
+	}
+	singleFileRaw := model.NewWebSocketEvent(model.WebsocketEventPosted, "team-other", channelID, "", nil, "")
+	singleFileRaw.Add("channel_type", string(model.ChannelTypeOpen))
+	singleFileRaw.Add("post", singleFilePost)
+
+	m.handleWsActionPost(t.Context(), singleFileRaw, singleFilePost, nil, entry)
+	assert.Contains(t, logBuf.String(), `handleFileEvent: user alice sent 1 file model.StringArray{\"f1\"}`)
+	assert.NotContains(t, logBuf.String(), `msg="user alice sent`)
+	assert.Equal(t, "channel_message", (<-m.eventChan).Type)
+	assert.Equal(t, "file_event", (<-m.eventChan).Type)
+
+	logBuf.Reset()
+
+	// Post with 2 files and a caption logs plural "2 files" and the non-empty message.
+	twoFilesPost := &model.Post{
+		Id:        "p-file-2",
+		ChannelId: channelID,
+		UserId:    userID,
+		Message:   "two artifacts",
+		FileIds:   []string{"f1", "f2"},
+		Metadata: &model.PostMetadata{
+			Files: []*model.FileInfo{
+				{Id: "f1", Name: "a.txt", Size: 10},
+				{Id: "f2", Name: "b.txt", Size: 20},
+			},
+		},
+	}
+	twoFilesRaw := model.NewWebSocketEvent(model.WebsocketEventPosted, "team-other", channelID, "", nil, "")
+	twoFilesRaw.Add("channel_type", string(model.ChannelTypeOpen))
+	twoFilesRaw.Add("post", twoFilesPost)
+
+	m.handleWsActionPost(t.Context(), twoFilesRaw, twoFilesPost, nil, entry)
+	assert.Contains(t, logBuf.String(), `handleFileEvent: user alice sent 2 files model.StringArray{\"f1\", \"f2\"}`)
+	assert.Contains(t, logBuf.String(), `user alice sent \"two artifacts\"`)
+	assert.Equal(t, "channel_message", (<-m.eventChan).Type)
+	assert.Equal(t, "file_event", (<-m.eventChan).Type)
+}

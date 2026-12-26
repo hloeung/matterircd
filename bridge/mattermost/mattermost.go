@@ -3260,7 +3260,10 @@ func (m *Mattermost) handleWsActionPost(ctx context.Context, rmsg *model.WebSock
 	m.commitEvents(ctx, turn, msgEvent, fileEvent)
 
 	if !postLogExcluded {
-		logger.Debugf("user %s sent %#v", ghost.Nick, formattedMsg)
+		if formattedMsg != "" {
+			logger.Debugf("user %s sent %#v", ghost.Nick, formattedMsg)
+		}
+
 		logger.Tracef("post id=%s channel=%s user=%s type=%s root=%s create_at=%d update_at=%d",
 			data.Id, data.ChannelId, data.UserId, data.Type, data.RootId, data.CreateAt, data.UpdateAt)
 	}
@@ -3318,7 +3321,12 @@ func (m *Mattermost) buildFileEvent(ctx context.Context, channelType string, gho
 	}
 
 	if !logExcluded {
-		logger.Debugf("handleFileEvent: user %s sent %d files %#v", ghost.Nick, len(fileEvent.Files), data.FileIds)
+		unit := "files"
+		if len(fileEvent.Files) == 1 {
+			unit = "file"
+		}
+
+		logger.Debugf("handleFileEvent: user %s sent %d %s %#v", ghost.Nick, len(fileEvent.Files), unit, data.FileIds)
 	}
 
 	return event

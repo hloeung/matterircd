@@ -1502,3 +1502,43 @@ func TestWhatsAppAuditFixes(t *testing.T) {
 	w.handleConnected()
 	assert.True(t, w.reconnectRefreshGroups.Load())
 }
+
+func TestWhatsAppFormatAttachmentMetadataUnicode(t *testing.T) {
+	atts := []whatsappclient.Attachment{
+		{Filename: "photo.jpg", ContentType: "image/jpeg", Size: 120 * 1024},
+		{Size: 512},
+	}
+
+	assert.Equal(t,
+		"[attachment: photo.jpg (image/jpeg, 120 KB)] [attachment: attachment (application/octet-stream, 1 KB)]",
+		formatAttachmentMetadata(atts, false),
+	)
+	assert.Equal(t,
+		"[📎attachment: photo.jpg (image/jpeg, 120 KB)] [📎attachment: attachment (application/octet-stream, 1 KB)]",
+		formatAttachmentMetadata(atts, true),
+	)
+
+	cfgPath := filepath.Join(t.TempDir(), "matterircd.toml")
+
+	err := os.WriteFile(cfgPath, []byte("[whatsapp]\nUnicode = true\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := config.Load(cfgPath, pflag.NewFlagSet("test-wa-att", pflag.ContinueOnError))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := &WhatsApp{cfg: cfg}
+	post := &whatsappclient.ChatMessage{
+		Text:        "see attached",
+		Attachments: []whatsappclient.Attachment{{Filename: "report.pdf", ContentType: "application/pdf", Size: 4096}},
+	}
+	assert.Equal(t, "see attached [📎attachment: report.pdf (application/pdf, 4 KB)]", w.composePostText(post))
+
+	postOnly := &whatsappclient.ChatMessage{
+		Attachments: []whatsappclient.Attachment{{Filename: "report.pdf", ContentType: "application/pdf", Size: 4096}},
+	}
+	assert.Equal(t, "[📎attachment: report.pdf (application/pdf, 4 KB)]", w.composePostText(postOnly))
+}

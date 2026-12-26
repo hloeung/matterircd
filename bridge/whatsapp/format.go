@@ -224,7 +224,12 @@ func (w *WhatsApp) resolveReactionEmoji(raw string) string {
 	return raw
 }
 
-func formatAttachmentMetadata(atts []whatsappclient.Attachment) string {
+func formatAttachmentMetadata(atts []whatsappclient.Attachment, useUnicode bool) string {
+	prefix := "[attachment: "
+	if useUnicode {
+		prefix = "[📎attachment: "
+	}
+
 	parts := make([]string, 0, len(atts))
 
 	for _, a := range atts {
@@ -239,7 +244,7 @@ func formatAttachmentMetadata(atts []whatsappclient.Attachment) string {
 		}
 
 		sizeKB := max(a.Size/1024, 1)
-		parts = append(parts, fmt.Sprintf("[attachment: %s (%s, %d KB)]", name, ct, sizeKB))
+		parts = append(parts, fmt.Sprintf("%s%s (%s, %d KB)]", prefix, name, ct, sizeKB))
 	}
 
 	return strings.Join(parts, " ")
