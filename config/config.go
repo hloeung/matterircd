@@ -28,6 +28,28 @@ func getLogger() *logrus.Entry {
 	return logger.Load()
 }
 
+type MediaConfig struct {
+	Enabled         bool
+	Bind            string
+	BaseURL         string
+	Dir             string
+	TTL             time.Duration
+	MaxSize         int64
+	MaxCacheEntries int
+	MaxCacheBytes   int64
+	TLS             bool
+	TLSCert         string
+	TLSKey          string
+}
+
+const (
+	DefaultMediaBind            = "127.0.0.1:8080"
+	DefaultMediaTTL             = 24 * time.Hour
+	DefaultMediaMaxSize         = 50 * 1024 * 1024
+	DefaultMediaMaxCacheEntries = 512
+	DefaultMediaMaxCacheBytes   = 100 * 1024 * 1024
+)
+
 type AIConfig struct {
 	Enabled            bool
 	Provider           string            // "gemini" (default), "copilot", or "openai"
@@ -81,7 +103,8 @@ type reloadHook struct {
 type RuntimeConfig struct {
 	GlobalConfig
 
-	AI AIConfig
+	AI    AIConfig
+	Media MediaConfig
 
 	Mattermost MattermostConfig
 	Slack      SlackConfig
@@ -920,6 +943,8 @@ func (c *Config) buildRuntimeCfg() *RuntimeConfig {
 		MaxPostLimit:       c.getFirstInt("ai.MaxPostLimit", "ai.max_post_limit"),
 	}
 
+	mediaCfg := c.buildMediaConfig()
+
 	msgFilterCache := make(map[string]parsedMessageFilters)
 
 	mmBridge := c.buildBridgeConfig("mattermost", msgFilterCache)
@@ -993,7 +1018,8 @@ func (c *Config) buildRuntimeCfg() *RuntimeConfig {
 
 		hasCommonLastViewedSaveFile: c.v.IsSet(sectionBridge+".LastViewedSaveFile") || c.v.IsSet(sectionCommon+".LastViewedSaveFile"),
 
-		AI: aiCfg,
+		AI:    aiCfg,
+		Media: mediaCfg,
 
 		Mattermost: MattermostConfig{
 			Bridge:       mmBridge,
@@ -1117,6 +1143,10 @@ func (c *Config) AI() *AIConfig {
 	return &c.Current().AI
 }
 
+func (c *Config) Media() *MediaConfig {
+	return &c.Current().Media
+}
+
 func (c *Config) Current() *RuntimeConfig {
 	return c.current.Load()
 }
@@ -1200,6 +1230,15 @@ func Load(cfgfile string, flags *pflag.FlagSet) (*Config, error) {
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
 	// use environment variables
 	v.AutomaticEnv()
+
+	// Bind snake_case env aliases for multi-word [media] keys so they override
+	// PascalCase TOML keys under standard Viper env-over-config precedence.
+	_ = v.BindEnv("media.BaseURL", "MATTERIRCD_MEDIA_BASE_URL", "MATTERIRCD_MEDIA_BASEURL")
+	_ = v.BindEnv("media.MaxSize", "MATTERIRCD_MEDIA_MAX_SIZE", "MATTERIRCD_MEDIA_MAXSIZE")
+	_ = v.BindEnv("media.MaxCacheEntries", "MATTERIRCD_MEDIA_MAX_CACHE_ENTRIES", "MATTERIRCD_MEDIA_MAXCACHEENTRIES")
+	_ = v.BindEnv("media.MaxCacheBytes", "MATTERIRCD_MEDIA_MAX_CACHE_BYTES", "MATTERIRCD_MEDIA_MAXCACHEBYTES")
+	_ = v.BindEnv("media.TLSCert", "MATTERIRCD_MEDIA_TLS_CERT", "MATTERIRCD_MEDIA_TLSCERT")
+	_ = v.BindEnv("media.TLSKey", "MATTERIRCD_MEDIA_TLS_KEY", "MATTERIRCD_MEDIA_TLSKEY")
 
 	setDefaults(v)
 
@@ -1433,6 +1472,7 @@ func (c *Config) applyIncludeConfigs() error {
 	sections := [...]string{
 		"",
 		"ai",
+		"media",
 		sectionBridge,
 		sectionCommon,
 		sectionMattermost,
